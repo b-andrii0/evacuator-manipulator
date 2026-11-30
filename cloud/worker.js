@@ -33,7 +33,11 @@ async function readSmallJson(request){
   return JSON.parse(new TextDecoder().decode(bytes));
 }
 async function sendRequest(request,env,json){
-  if(!env.TELEGRAM_BOT_TOKEN?.trim()||!env.TELEGRAM_CHAT_ID?.trim())return json({error:'telegram_not_configured'},503);
+  // Prefer the comma-separated list; keep the old single-recipient setting as fallback.
+  const configuredIds=env.TELEGRAM_CHAT_IDS?.trim()||env.TELEGRAM_CHAT_ID?.trim()||'';
+  const chatIds=[...new Set(configuredIds.split(',').map(id=>id.trim()).filter(Boolean))];
+  if(!env.TELEGRAM_BOT_TOKEN?.trim()||!chatIds.length)return json({error:'telegram_not_configured'},503);
+  if(chatIds.length>20||chatIds.some(id=>!(/^-?[1-9]\d{0,15}$/).test(id)))return json({error:'invalid_telegram_recipients'},503);
   if(!(request.headers.get('Content-Type')||'').toLowerCase().startsWith('application/json'))return json({error:'unsupported_content_type'},415);
   const ip=request.headers.get('CF-Connecting-IP')||'unknown';
   if(!submissionLimit(ip))return json({error:'rate_limited'},429,{'Retry-After':'60'});
@@ -48,17 +52,26 @@ async function sendRequest(request,env,json){
   if(!service||!Object.hasOwn(SERVICES,service)||!from||!to||!phone||!/^\+?[\d\s().-]+$/.test(phone)||phone.replace(/\D/g,'').length<7||phone.replace(/\D/g,'').length>15||weight===null||comment===null||(weight!==''&&(!Number.isFinite(Number(weight))||Number(weight)<0||Number(weight)>15)))return json({error:'invalid_request'},400);
   const map='https://www.google.com/maps/dir/?'+new URLSearchParams({api:'1',origin:from,destination:to,travelmode:'driving'});
   const message=['🚛 Нова заявка з сайту','', 'Послуга: '+SERVICES[service],'Звідки: '+from,'Куди: '+to,'Вага: '+(weight?weight+' т':'не вказано'),'Телефон: '+phone,'Коментар: '+(comment||'—')].join('\n');
-  const controller=new AbortController();const timeout=setTimeout(()=>controller.abort(),9000);
-  try{
-    const response=await fetch('https://api.telegram.org/bot'+env.TELEGRAM_BOT_TOKEN.trim()+'/sendMessage',{
-      method:'POST',headers:{'Content-Type':'application/json'},signal:controller.signal,
-      body:JSON.stringify({chat_id:env.TELEGRAM_CHAT_ID.trim(),text:message,link_preview_options:{is_disabled:true},reply_markup:{inline_keyboard:[[{text:'Переглянути маршрут',url:map}]]}})
-    });
-    const result=await response.json();
-    if(!response.ok||result.ok!==true){console.warn('Telegram delivery status:',response.status);return json({error:'telegram_delivery_failed',upstream_status:response.status},502);}
-    return json({ok:true});
-  }catch{console.warn('Telegram delivery request failed');return json({error:'telegram_delivery_failed'},502);}
-  finally{clearTimeout(timeout);}
+  const deliveries=await Promise.all(chatIds.map(async chatId=>{
+    const controller=new AbortController();const timeout=setTimeout(()=>controller.abort(),9000);
+    try{
+      const response=await fetch('https://api.telegram.org/bot'+env.TELEGRAM_BOT_TOKEN.trim()+'/sendMessage',{
+        method:'POST',headers:{'Content-Type':'application/json'},signal:controller.signal,
+        body:JSON.stringify({chat_id:chatId,text:message,link_preview_options:{is_disabled:true},reply_markup:{inline_keyboard:[[{text:'Переглянути маршрут',url:map}]]}})
+      });
+      const result=await response.json();
+      if(!response.ok||result.ok!==true)return {ok:false,status:response.status};
+      return {ok:true};
+    }catch{return {ok:false,status:0};}
+    finally{clearTimeout(timeout);}
+  }));
+  const delivered=deliveries.filter(d=>d.ok).length;
+  const failed=deliveries.length-delivered;
+  if(failed)console.warn('Telegram delivery failures:',deliveries.filter(d=>!d.ok).map(d=>d.status));
+  // Once at least one recipient received the request, report acceptance to avoid
+  // encouraging the customer to resend it to recipients who already got it.
+  if(delivered===0)return json({error:'telegram_delivery_failed',delivered:0,failed,upstream_status:deliveries[0]?.status||null},502);
+  return json({ok:true,delivered,failed,partial:failed>0});
 }
 
 export default {
