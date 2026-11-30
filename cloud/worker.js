@@ -10,6 +10,57 @@ function localLimit(ip) {
   if(count >= 30 || total >= 120) return false;
   counters.set(ip,count+1);total++;return true;
 }
+
+// Separate local throttling for form submissions. Per-isolate, not a global quota.
+const submissions = new Map();
+let submissionMinute = -1, submissionTotal = 0;
+function submissionLimit(ip){
+  const minute=Math.floor(Date.now()/60000);
+  if(minute!==submissionMinute){submissionMinute=minute;submissionTotal=0;submissions.clear();}
+  const n=submissions.get(ip)||0;
+  if(n>=3||submissionTotal>=15)return false;
+  submissions.set(ip,n+1);submissionTotal++;return true;
+}
+const SERVICES={s1:'Евакуація автомобілів',s2:'Вантажна евакуація',s3:'Послуги маніпулятора',s4:'Перевезення спецтехніки',s5:'Важкі вантажі',other:'Інше'};
+async function readSmallJson(request){
+  if(!request.body)throw Error('empty');
+  const reader=request.body.getReader(), chunks=[];
+  let size=0;
+  try{
+    while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>8192){await reader.cancel();throw Error('too_large');}chunks.push(value);}
+  }finally{reader.releaseLock();}
+  const bytes=new Uint8Array(size);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
+async function sendRequest(request,env,json){
+  if(!env.TELEGRAM_BOT_TOKEN?.trim()||!env.TELEGRAM_CHAT_ID?.trim())return json({error:'telegram_not_configured'},503);
+  if(!(request.headers.get('Content-Type')||'').toLowerCase().startsWith('application/json'))return json({error:'unsupported_content_type'},415);
+  const ip=request.headers.get('CF-Connecting-IP')||'unknown';
+  if(!submissionLimit(ip))return json({error:'rate_limited'},429,{'Retry-After':'60'});
+  try{
+    if(env.SUBMISSION_RATE_LIMITER&&!(await env.SUBMISSION_RATE_LIMITER.limit({key:ip})).success)return json({error:'rate_limited'},429,{'Retry-After':'60'});
+  }catch{return json({error:'rate_limiter_unavailable'},503);}
+  let data;
+  try{data=await readSmallJson(request);}catch{return json({error:'invalid_body'},400);}
+  if(!data||typeof data!=='object'||Array.isArray(data)||data.website)return json({error:'invalid_request'},400);
+  const str=(key,max)=>typeof data[key]==='string'&&data[key].length<=max?data[key].trim():null;
+  const service=str('service',20),from=str('from',180),to=str('to',180),phone=str('phone',40),weight=str('weight',20),comment=str('comment',800);
+  if(!service||!Object.hasOwn(SERVICES,service)||!from||!to||!phone||!/^\+?[\d\s().-]+$/.test(phone)||phone.replace(/\D/g,'').length<7||phone.replace(/\D/g,'').length>15||weight===null||comment===null||(weight!==''&&(!Number.isFinite(Number(weight))||Number(weight)<0||Number(weight)>15)))return json({error:'invalid_request'},400);
+  const map='https://www.google.com/maps/dir/?'+new URLSearchParams({api:'1',origin:from,destination:to,travelmode:'driving'});
+  const message=['🚛 Нова заявка з сайту','', 'Послуга: '+SERVICES[service],'Звідки: '+from,'Куди: '+to,'Вага: '+(weight?weight+' т':'не вказано'),'Телефон: '+phone,'Коментар: '+(comment||'—')].join('\n');
+  const controller=new AbortController();const timeout=setTimeout(()=>controller.abort(),9000);
+  try{
+    const response=await fetch('https://api.telegram.org/bot'+env.TELEGRAM_BOT_TOKEN.trim()+'/sendMessage',{
+      method:'POST',headers:{'Content-Type':'application/json'},signal:controller.signal,
+      body:JSON.stringify({chat_id:env.TELEGRAM_CHAT_ID.trim(),text:message,link_preview_options:{is_disabled:true},reply_markup:{inline_keyboard:[[{text:'Переглянути маршрут',url:map}]]}})
+    });
+    const result=await response.json();
+    if(!response.ok||result.ok!==true){console.warn('Telegram delivery status:',response.status);return json({error:'telegram_delivery_failed',upstream_status:response.status},502);}
+    return json({ok:true});
+  }catch{console.warn('Telegram delivery request failed');return json({error:'telegram_delivery_failed'},502);}
+  finally{clearTimeout(timeout);}
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -18,9 +69,10 @@ export default {
     if(origin===ORIGIN) headers['Access-Control-Allow-Origin']=ORIGIN;
     const json=(data,status=200,extra={})=>new Response(JSON.stringify(data),{status,headers:{...headers,...extra}});
     if(url.pathname==='/') return json({service:'evacuator-api',status:'ok'});
-    if(url.pathname!=='/autocomplete') return json({error:'not_found'},404);
+    if(!['/autocomplete','/request'].includes(url.pathname)) return json({error:'not_found'},404);
     if(origin!==ORIGIN) return json({error:'forbidden_origin'},403);
-    if(request.method==='OPTIONS')return new Response(null,{status:204,headers:{...headers,'Access-Control-Allow-Methods':'GET, OPTIONS','Access-Control-Allow-Headers':'Content-Type'}});
+    if(request.method==='OPTIONS')return new Response(null,{status:204,headers:{...headers,'Access-Control-Allow-Methods':'GET, POST, OPTIONS','Access-Control-Allow-Headers':'Content-Type'}});
+    if(url.pathname==='/request')return request.method==='POST'?sendRequest(request,env,json):json({error:'method_not_allowed'},405);
     if(request.method!=='GET')return json({error:'method_not_allowed'},405);
     const text=(url.searchParams.get('text')||'').trim();
     if(text.length<3||text.length>160)return json({error:'invalid_query'},400);
