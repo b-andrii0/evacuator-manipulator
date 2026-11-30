@@ -24,17 +24,21 @@ export default {
     if(request.method!=='GET')return json({error:'method_not_allowed'},405);
     const text=(url.searchParams.get('text')||'').trim();
     if(text.length<3||text.length>160)return json({error:'invalid_query'},400);
-    if(!env.GEOAPIFY_API_KEY)return json({error:'not_configured'},503);
+    if(!env.GEOAPIFY_API_KEY?.trim())return json({error:'not_configured'},503);
     const ip=request.headers.get('CF-Connecting-IP')||'unknown';
     try {
       // Local fallback is per isolate; bind RATE_LIMITER via Wrangler for stronger distributed protection.
       if(!localLimit(ip) || (env.RATE_LIMITER && !(await env.RATE_LIMITER.limit({key:ip})).success))
         return json({error:'rate_limited'},429,{'Retry-After':'60'});
-      const params=new URLSearchParams({text,filter:'countrycode:ua',lang:url.searchParams.get('lang')==='ru'?'ru':'uk',limit:'5',format:'json',apiKey:env.GEOAPIFY_API_KEY});
-      const response=await fetch('https://api.geoapify.com/v1/geocode/autocomplete?'+params,{signal:AbortSignal.timeout(7000)});
-      if(!response.ok)return json({error:'address_service_unavailable'},502);
+      const params=new URLSearchParams({text,filter:'countrycode:ua',lang:url.searchParams.get('lang')==='ru'?'ru':'uk',limit:'5',format:'json',apiKey:env.GEOAPIFY_API_KEY.trim()});
+      const controller=new AbortController();
+      const timeout=setTimeout(()=>controller.abort(),7000);
+      let response;
+      try { response=await fetch('https://api.geoapify.com/v1/geocode/autocomplete?'+params,{signal:controller.signal}); }
+      finally { clearTimeout(timeout); }
+      if(!response.ok){console.warn('Geoapify HTTP status:',response.status);return json({error:'address_service_unavailable',upstream_status:response.status},502);}
       const data=await response.json();
       return json({results:(data.results||[]).slice(0,5).map(x=>({formatted:x.formatted})).filter(x=>typeof x.formatted==='string')});
-    } catch {return json({error:'address_service_unavailable'},502);}
+    } catch(e) {const kind=e?.name==='AbortError'?'timeout':'request_failed';console.warn('Geoapify proxy failure:',kind);return json({error:'address_service_unavailable',reason:kind},502);}
   }
 };
