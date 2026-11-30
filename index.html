@@ -87,8 +87,8 @@
 <script>
 // Номер владельца в международном формате, например +380968603237. Пока пуст — кнопки звонка и WhatsApp скрыты.
 const BUSINESS_PHONE = '+380968603237';
-// Geoapify browser API key — paste between the quotes. Restrict its HTTP referrers in Geoapify.
-const GEOAPIFY_API_KEY = '';
+// Public backend URL only. Geoapify API key stays in the Worker secret.
+const ADDRESS_API_URL = 'https://evacuator-api.boiunandrii.workers.dev/autocomplete';
 // Public Formspree form ID, not an API secret. Example: the ID after /f/ in your endpoint.
 const FORMSPREE_FORM_ID = '';
 const ru={"navServices":"Услуги","navEquipment":"Техника","navContact":"Заявка","cta":"Оставить заявку ↗","heroTag":"Грузовая эвакуация · Кран-манипулятор","hero1":"Эвакуатор","hero2":"манипулятор","heroDesc":"Погрузка и перевозка автомобилей, спецтехники и тяжёлых грузов. Одна машина — платформа, кран и эвакуационное оборудование.","tech":"Характеристики ↓","svg8":"8 м","svg15":"15 т","artNote":"Иллюстрация · не в масштабе","t":"т","m1":"Грузоподъёмность платформы","m":"м","m2":"Максимальный вылет стрелы","m3":"Подъём на малом вылете","m4":"Подъём на полном вылете","servicesTag":"Что мы перевозим","servicesTitle":"Услуги эвакуатора","servicesDesc":"Подбираем способ погрузки с учётом веса, габаритов и состояния груза.","s1":"Эвакуация автомобилей","d1":"Перевозка легковых автомобилей и микроавтобусов, в том числе неисправных.","s2":"Грузовая эвакуация","d2":"Перевозка коммерческого транспорта и другой техники в пределах допустимых нагрузок.","s3":"Услуги манипулятора","d3":"Погрузка и разгрузка краном там, где позволяют доступ, вылет и грузовая характеристика.","s4":"Перевозка спецтехники","d4":"Мини-экскаваторы, погрузчики, тракторы и другое оборудование подходящих размеров и массы.","s5":"Тяжёлые грузы","d5":"Перевозка оборудования, металлоконструкций и строительных материалов на открытой платформе.","s6":"Эвакуационное оборудование","d6":"Заднее эвакуационное устройство для подходящих задач. Возможность применения уточняется заранее.","eqTag":"Наша техника","eqDesc":"Грузовой автомобиль с открытой платформой без бортов, краном-манипулятором и задним эвакуационным оборудованием.","year":"Год выпуска","engine":"Двигатель","engineVal":"5,48 л · дизель","platform":"Грузоподъёмность платформы","platformVal":"до 15 т","reach":"Вылет стрелы","reachVal":"до 8 м","body":"Тип кузова","bodyVal":"Открытая платформа","gross":"Максимальная масса по регистрации","grossVal":"27 т","nearLoad":"≈4 т","farLoad":"≈1 т","reachLabel":"8 м","diagramTitle":"СХЕМА РАБОТЫ КРАНА","loadNote":"Значения подъёма ориентировочные. Схема не является грузовой диаграммой: допустимую нагрузку проверяют по паспорту КМУ, вылету и условиям установки.","quoteTag":"Заказать перевозку","quoteTitle":"Расскажите о вашем грузе","quoteDesc":"Стоимость и возможность выполнения заказа зависят от маршрута, веса, габаритов и условий погрузки.","step1":"Укажите, что необходимо перевезти","step2":"Добавьте маршрут и примерный вес","step3":"Сформируйте текст заявки для отправки","formTitle":"Заявка на перевозку","cargo":"Что перевозим?","choose":"Выберите тип груза","other":"Другое","from":"Откуда","checkMap":"Найти в Google Maps ↗","to":"Куда","weight":"Вес груза, т","phone":"Ваш телефон","routeMap":"Посмотреть маршрут в Google Maps ↗","mapsManual":"Введите адрес вручную или найдите его на Google Maps.","comment":"Дополнительная информация","make":"Сформировать заявку ↗","formNote":"Отправьте заявку в мессенджер или скопируйте её. Стоимость назовём после уточнения деталей.","copy":"Скопировать заявку","sendWa":"Отправить в WhatsApp","brand":"ЭВАКУАТОР / КМУ","up":"Наверх ↑","call":"Позвонить","fromPh":"Город / адрес","commentPh":"Габариты, состояние техники, условия погрузки…"};
@@ -134,7 +134,7 @@ async function submitRequest(e){
  finally{busy=false;$('submitRequest').disabled=false;updateDeliveryUI();}
 }
 function initGeoapify(){
- if(!GEOAPIFY_API_KEY.trim())return;
+ if(!ADDRESS_API_URL)return;
  mapsState='mapsReady';updateMaps();
  for(const id of ['from','to']){
   const input=$(id),panel=$(id+'Search');let timer,controller,version=0;
@@ -146,9 +146,9 @@ function initGeoapify(){
    close();const query=input.value.trim();if(query.length<3)return;const current=version;
    timer=setTimeout(async()=>{
     controller=new AbortController();note('searchingAddress');
-    const params=new URLSearchParams({text:query,filter:'countrycode:ua',lang:language,limit:'5',format:'json',apiKey:GEOAPIFY_API_KEY.trim()});
+    const params=new URLSearchParams({text:query,lang:language});
     try{
-     const response=await fetch('https://api.geoapify.com/v1/geocode/autocomplete?'+params,{signal:controller.signal});
+     const response=await fetch(ADDRESS_API_URL+'?'+params,{signal:controller.signal});
      if(!response.ok)throw Error('address search');
      const data=await response.json();if(current!==version)return;
      const addresses=[...new Set((data.results||[]).map(x=>x.formatted).filter(Boolean))];
